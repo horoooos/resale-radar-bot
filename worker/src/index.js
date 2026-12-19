@@ -146,11 +146,12 @@ function inspectListing(listing) {
     ['Предоплата / условия сделки', /(?:только\s+предоплата|перевод\s+до\s+отправки|без\s+проверки)/iu],
   ];
   const risks = rules.flatMap(([label, regex]) => {
-    const match = regex.exec(text);
-    if (!match) return [];
-    const before = text.slice(Math.max(0, match.index - 15), match.index);
-    if (/(?:без|нет|не было|не)\s*$/iu.test(before) && !match[0].startsWith('не ')) return [];
-    return [{ label, evidence: text.slice(Math.max(0, match.index - 25), match.index + match[0].length + 65).trim() }];
+    for (const match of text.matchAll(new RegExp(regex.source, 'giu'))) {
+      const before = text.slice(Math.max(0, match.index - 15), match.index);
+      if (/(?:без|нет|не было|не)\s*$/iu.test(before) && !match[0].startsWith('не ')) continue;
+      return [{ label, evidence: text.slice(Math.max(0, match.index - 25), match.index + match[0].length + 65).trim() }];
+    }
+    return [];
   });
   const battery = /(?:акб|аккумулятор|батаре[яи]|battery)[^\d\n]{0,25}(\d{2,3})\s*%/iu.exec(text);
   const batteryPercent = battery && Number(battery[1]) <= 100 && !/заряд/iu.test(text.slice(battery.index+battery[0].length,battery.index+battery[0].length+25)) ? Number(battery[1]) : null;
@@ -203,9 +204,15 @@ function assessListing(listing, watch, samples) {
     return sample.detail_status === 'complete' && conditionGroup(sample) === candidateCondition && inspectListing(sample).risks.length === 0 && sample.price > 0;
   });
   const prices = comparable.map(s => s.price).sort((a,b) => a-b);
-  const percentile = p => prices.length ? prices[Math.floor((prices.length-1)*p)] : null;
+  const quantile = (values,p) => {
+    if (!values.length) return null;
+    const position=(values.length-1)*p, lower=Math.floor(position);
+    return Math.round(values[lower]+(values[Math.ceil(position)]-values[lower])*(position-lower));
+  };
+  const center=quantile(prices,.5);
+  const fair = candidateCondition==='unknown' ? [] : prices.filter(p => p >= center * .5 && p <= center * 1.8);
+  const percentile = p => quantile(fair,p);
   const median = percentile(.5);
-  const fair = prices.filter(p => p >= median * .5 && p <= median * 1.8);
   const memoryKnown = !key.endsWith('|unknown');
   const expected = watch.expected_sale_price || (memoryKnown && fair.length >= options.min_comparables ? marketPrice(fair) : null);
   if (!watch.expected_sale_price && !memoryKnown) reasons.push('Не подтверждён объём памяти для точного сравнения');
@@ -215,9 +222,14 @@ function assessListing(listing, watch, samples) {
   const totalCosts = costs ? Object.values(costs).reduce((a,b)=>a+b,0) : null;
   const profit = expected ? expected - listing.price - totalCosts : null;
   const roi = profit === null ? null : profit / listing.price * 100;
+  const proceeds = expected - totalCosts;
+  const buyLimit = expected ? Math.max(0, Math.floor(Math.min(
+    watch.max_buy_price || Infinity, proceeds - watch.min_profit, proceeds * 100 / (100 + Number(watch.min_roi))
+  ))) : null;
   if (profit !== null && profit < watch.min_profit) reasons.push('Прибыль ниже порога');
   if (roi !== null && roi < watch.min_roi) reasons.push('ROI ниже порога');
   return { ...inspection, model_key: key, expected, profit, roi, costs, total_costs: totalCosts,
+    buy_limit:buyLimit, min_buy:options.min_buy_price,
     avito_price_status:listing.avito_price_status||'unknown', avito_price_label:listing.avito_price_label||'', specs:listing.specs||{}, recommendation_search:listing.recommendation_search||'',
     market: { count: fair.length, mean:fair.length?Math.round(fair.reduce((a,b)=>a+b,0)/fair.length):null, low: percentile(.25), median, high: percentile(.75), source: 'Цены предложений, не завершённых продаж',
       examples: comparable.filter(s => fair.includes(s.price)).slice(0,5).map(s => ({ title:s.title, price:s.price, url:s.url })) },
@@ -310,7 +322,7 @@ async function api(request, env, url) {
                   json_remove(l.raw_json,'$.image_data') AS raw_json,
                   json_extract(l.raw_json,'$.image_data') != '' AS has_photo,
                   a.payload AS assessment_json, COALESCE(ls.favorite,0) AS favorite, COALESCE(ls.dismissed,0) AS dismissed,
-                  d.expected, d.costs, d.profit, d.roi, d.confidence, wl.found_at AS created_at
+                  d.expected, d.costs, d.profit, d.roi, d.confidence, wl.found_at AS created_at, w.id AS watch_id
            FROM watch_listings wl
            JOIN watches w ON w.id = wl.watch_id
            JOIN listings l ON l.external_id = wl.external_id

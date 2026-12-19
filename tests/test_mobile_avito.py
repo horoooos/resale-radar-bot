@@ -10,6 +10,13 @@ def test_mobile_link_preserves_encoded_search_filters():
     assert module.mobile_url('https://www.avito.ru/all/telefony?f=abc%2Bdef&s=104')=='https://m.avito.ru/all/telefony?f=abc%2Bdef&s=104'
 
 
+def test_description_fallback_excludes_recommendations_and_incomplete_text():
+    body='Описание\nВсё работает.\nЕсть коробка.\nМестоположение\nОмск\nРекомендации\nРазбит экран'
+    assert module.mobile_description(body)=='Всё работает.\nЕсть коробка.'
+    assert not module.mobile_description(body.replace('Есть коробка.', 'Читать полностью'))
+    assert not module.mobile_description('Описание\nНет границы раздела')
+
+
 def test_mobile_specs_and_avito_badge_from_user_example():
     result=module.parse_mobile_facts('Цена выше рыночной\nНезависимая оценка Авито\nСостояние › Хорошее\nЭкран: Без дефектов\nКорпус: Мелкие царапины\nКомплект: Коробка\nВстроенная память: 128 ГБ\nОперативная память: 4 ГБ')
     assert result['avito_price_status']=='above'

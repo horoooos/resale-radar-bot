@@ -16,6 +16,7 @@ fixture={'ok':True,'user':{'first_name':'Тест'},'source_connected':True,'sta
  'watches':[{'id':7,'enabled':1,'query':'Тестовый радар','source_url':'https://www.avito.ru/all/telefony','max_buy_price':15000,'min_profit':2000,'min_roi':15,'expected_sale_price':None,'options':{'require_details':True,'exclude_defects':True,'delivery_only':False}}],
  'deals':[{'external_id':'a','title':'iPhone 11, 128 ГБ','price':10000,'url':'https://www.avito.ru/example','description':'Б/у. Полностью исправный телефон.','image_url':'','favorite':0,'dismissed':0,'analysis':None},
           {'external_id':'b','title':'iPhone 13, 128 ГБ','price':14000,'url':'https://www.avito.ru/example2','description':'Телефон продавца <script>window.pwned=true</script>','image_url':'','favorite':0,'dismissed':0,'analysis':None}]}
+fixture['deals'][1]['analysis']={'market':{'count':0},'risks':[],'expected':18000,'total_costs':2000,'buy_limit':13000,'profit':2000,'roi':14.29,'eligible':False}
 calls=[]
 trade_fixture=[]
 def route_api(route):
@@ -71,6 +72,11 @@ with sync_playwright() as pw:
     expect(page.locator('#deal-modal')).to_be_visible()
     assert '<script>' in page.locator('#deal-content').inner_text()
     assert page.evaluate('window.pwned') is None
+    page.locator('#offer-price').fill('12500')
+    expect(page.locator('#offer-result')).to_contain_text(re.compile(r'3\s500.*28\.0%'))
+    page.locator('#deal-modal [data-buy]').click()
+    expect(page.locator('#trade-form [name=purchase_price]')).to_have_value('12500')
+    page.locator('#trade-modal [data-close]').click()
     page.locator('#deal-modal [data-close]').click()
     page.locator('#feed-min').fill('')
     page.get_by_role('button',name='Фильтры находок').click()

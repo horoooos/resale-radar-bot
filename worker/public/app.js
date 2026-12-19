@@ -130,6 +130,8 @@ async function openAnalysis(id) {
   const deal=dashboard.deals.find(d=>d.external_id===id);
   if (!deal) return;
   const a=deal.analysis;
+  const radar=dashboard.watches.find(w=>w.id===deal.watch_id);
+  const limit=a?.buy_limit;
   const line=(name,value)=>`<div class="analysis-line"><span>${escapeHtml(name)}</span><b>${escapeHtml(value)}</b></div>`;
   const money=value=>value==null?'Недостаточно данных':`${rubles.format(value)} ₽`;
   const marker=a?.market?.mean?Math.max(2,Math.min(96,100*(deal.price-(a.market.low||0))/Math.max(1,(a.market.high||a.market.mean)-(a.market.low||0)))):50;
@@ -137,6 +139,9 @@ async function openAnalysis(id) {
     <button class="deal-open" type="button" data-source-url="${escapeHtml(deal.url)}">Открыть оригинал на мобильном Avito ↗</button>
     ${a?.market.mean?`<div class="market-scale"><div class="scale-track"><i class="scale-dot" style="--marker:${marker}%"></i></div><div class="scale-labels"><span>Покупка: ${money(deal.price)}</span><span>Аналоги: ${money(a.market.low)}–${money(a.market.high)}</span></div></div>`:''}
     <div class="detail-summary"><div class="summary-cell"><span>Быстрая продажа, оценка</span><strong>${money(a?.expected)}</strong></div><div class="summary-cell highlight"><span>Потенциальная прибыль</span><strong>${money(a?.profit)}</strong></div></div>
+    ${limit!=null?'<div class="note-panel">'+(limit<Math.max(1,a.min_buy||0)?'В заданном диапазоне нет цены, которая обеспечит нужную прибыль и ROI.':line('Предел покупки по расчёту',money(limit))+(deal.price>limit?'Для достижения цели нужен торг на '+money(deal.price-limit):'Запас до лимита '+money(limit-deal.price)))+'</div>':''}
+    ${radar?line('Радар',radar.query):''}
+    ${a?.expected!=null?'<label>Цена после торга, ₽<input id="offer-price" type="number" min="1" step="1" inputmode="numeric" value="'+Number(deal.price)+'"></label><div class="note-panel" id="offer-result" aria-live="polite"></div>':''}
     <div class="deal-actions"><button class="small-button ${deal.favorite?'active':''}" type="button" data-favorite="${escapeHtml(id)}">${deal.favorite?'★ В избранном':'☆ В избранное'}</button><button class="primary" type="button" data-buy="${escapeHtml(id)}">Я купил</button></div>
     ${line('Оценка самой площадки',deal.avito_price_label||'Avito не предоставил оценку')}
     ${Object.entries(deal.specs||{}).map(([k,v])=>line(({screen:'Экран',body:'Корпус',kit:'Комплект',manufacturer:'Производитель',model:'Модель',storage:'Память',ram:'Оперативная память',color:'Цвет',sim:'SIM-карты'})[k]||k,v)).join('')}
@@ -154,8 +159,21 @@ async function openAnalysis(id) {
     ${a?.recommendation_search?`<p>Подсказка поиска Avito: ${escapeHtml(a.recommendation_search)}. Это диапазон рекомендации поиска, не оценка состояния данного товара.</p>`:''}
     <h3>Риски по тексту</h3>${a?.risks.length?a.risks.map(r=>`<p class="status-bad">${escapeHtml(r.label)}</p><p class="risk-evidence">«${escapeHtml(r.evidence)}»</p>`).join(''):'<p>В проверенном тексте признаки не найдены либо описание ещё не проверено. Это не подтверждает исправность телефона.</p>'}
     <h3>Описание продавца</h3><p class="description">${escapeHtml(deal.description||'Полное описание пока не получено.')}</p><h3>История наблюдаемых цен</h3><div id="price-history">Загрузка…</div>`;
+  const offer=$('#offer-price');
+  if(offer){
+    const preview=()=>{
+      const price=offer.valueAsNumber, profit=a.expected-a.total_costs-price;
+      $('#offer-result').textContent=Number.isSafeInteger(price)&&price>0
+        ? 'Прибыль '+money(profit)+' · ROI '+(100*profit/price).toFixed(1)+'%'
+        : 'Введите целую цену покупки больше нуля';
+    };
+    offer.addEventListener('input',preview);
+    preview();
+  }
+  const history=$('#price-history');
   $('#deal-modal').showModal();
-  try { const data=await api('/api/history/'+encodeURIComponent(id)); const history=$('#price-history'); if(history)history.innerHTML=data.history.length?data.history.map(h=>line(h.checked_at+' UTC',money(h.price))).join(''):'История пока не накоплена.'; }catch { const history=$('#price-history'); if(history)history.textContent='Не удалось загрузить историю.'; }
+  $('#deal-modal').scrollTop=0;
+  try { const data=await api('/api/history/'+encodeURIComponent(id)); history.innerHTML=data.history.length?data.history.map(h=>line(h.checked_at+' UTC',money(h.price))).join(''):'История пока не накоплена.'; }catch { history.textContent='Не удалось загрузить историю.'; }
 }
 
 function escapeHtml(value) {
@@ -211,7 +229,12 @@ document.addEventListener("click", async (event) => {
   const quick=event.target.closest('[data-quick]');
   if(quick){$('#feed-mode').value=quick.dataset.quick;document.querySelectorAll('[data-quick]').forEach(el=>el.classList.toggle('active',el===quick));renderDeals(dashboard.deals);return;}
   const buy=event.target.closest('[data-buy]');
-  if(buy){openTrade(dashboard.deals.find(d=>d.external_id===buy.dataset.buy));return;}
+  if(buy){
+    const deal=dashboard.deals.find(d=>d.external_id===buy.dataset.buy);
+    const offer=$('#offer-price');
+    if(offer && (!Number.isSafeInteger(offer.valueAsNumber)||offer.valueAsNumber<1)){offer.focus();return;}
+    openTrade(offer?{...deal,price:offer.valueAsNumber}:deal);return;
+  }
   if(event.target.closest('[data-new-trade]')){openTrade();return;}
   const editTrade=event.target.closest('[data-edit-trade]');
   if(editTrade){openTrade(null,tradeData.trades.find(t=>t.id===Number(editTrade.dataset.editTrade)));return;}
@@ -234,7 +257,14 @@ document.addEventListener("click", async (event) => {
     (favorite||dismiss).disabled=true;
     const id=favorite?.dataset.favorite||dismiss.dataset.dismiss;
     const deal=dashboard.deals.find(d=>d.external_id===id);
-    try{await api('/api/listing-state',{method:'POST',body:JSON.stringify({external_id:id,action:favorite?'favorite':'dismissed',value:favorite?!deal.favorite:!deal.dismissed})});await load();}catch(error){(favorite||dismiss).disabled=false;toast(error.message,true);} return;
+    try{await api('/api/listing-state',{method:'POST',body:JSON.stringify({external_id:id,action:favorite?'favorite':'dismissed',value:favorite?!deal.favorite:!deal.dismissed})});
+      if(favorite && favorite.closest('#deal-modal')){
+        favorite.classList.toggle('active',!deal.favorite);
+        favorite.textContent=deal.favorite?'☆ В избранное':'★ В избранном';
+        favorite.disabled=false;
+      }
+      await load();
+    }catch(error){(favorite||dismiss).disabled=false;toast(error.message,true);} return;
   }
   const closer = event.target.closest("[data-close]");
   if (closer) {

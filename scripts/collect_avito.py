@@ -127,9 +127,9 @@ async def details(context, row):
 
 async def collect_market(context, rows, known_keys, cache):
     models = {}
-    for row in rows:
+    for row in sorted(rows,key=lambda item:item.get('detail_status')!='complete'):
         key = model_key(row['title'])
-        if key not in known_keys:
+        if key not in known_keys and '|unknown' not in key:
             models.setdefault(key, row['title'])
     samples = []
     for key, title in list(models.items())[:2]:
@@ -182,7 +182,16 @@ def recent_attempt(row):
 async def main():
     configuration = api('/collector/watches')
     watches = configuration['watches']
-    cache = {str(row['external_id']): row for row in configuration.get('detail_cache', [])}
+    cache = {}
+    for row in configuration.get('detail_cache', []):
+        if row.get('detail_status')=='complete':
+            try:
+                checked=datetime.fromisoformat(row['details_checked_at'].replace('Z','+00:00'))
+                if not 0 <= (datetime.now(timezone.utc)-checked).total_seconds() < 21600:
+                    continue
+            except (KeyError,AttributeError,TypeError,ValueError):
+                continue
+        cache[str(row['external_id'])]=row
     if not watches:
         print('No saved Avito searches; nothing to scan.')
         return
@@ -267,13 +276,16 @@ async def main():
                         cached = cache.get(str(row['external_id']))
                         if cached:
                             row['details_attempted_at']=cached.get('details_attempted_at')
-                        if cached and cached.get('detail_status') == 'complete':
+                        if cached and cached.get('detail_status') == 'complete' and cached.get('price')==row['price'] and cached.get('title')==row['title']:
                             row.update({k:cached.get(k) for k in ['description','condition','delivery','seller_type','detail_status','details_checked_at','avito_price_status','avito_price_label','specs','recommendation_search','mobile_fields_version']})
                         items.append(row)
                     if not items:
                         raise RuntimeError('В выдаче нет доступных карточек с ценами')
-                    api('/collector/session',{'engine':engine,'state':await context.storage_state()})
                     sent = upload(watch['id'],items)
+                    try:
+                        api('/collector/session',{'engine':engine,'state':await context.storage_state()})
+                    except Exception:
+                        print('Session save unavailable; continuing with saved listings.',flush=True)
                     enriched = 0
                     for i, row in enumerate(items):
                         if (row.get('detail_status') != 'complete' or row.get('mobile_fields_version')!=1) and not recent_attempt(row) and enriched < 5:

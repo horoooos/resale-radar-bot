@@ -54,6 +54,25 @@ const phone={...listing,title:'iPhone 11, 128 ГБ',price:10000,category:'Тел
 const market=Array.from({length:6},(_,i)=>({...phone,external_id:`market-${i}`,price:20000+i*500}));
 const radar={min_profit:2000,min_roi:15,max_buy_price:15000,expected_sale_price:null,options:watchOptions({min_comparables:5})};
 
+test('negated damage does not conceal a second real defect',()=>{
+  assert.ok(inspectListing({...phone,description:'Экран без дефектов, но корпус разбит.'}).risks.length);
+});
+
+test('offer ceiling respects ROI, net profit and the budget',()=>{
+  const w={...radar,expected_sale_price:20000,min_roi:40};
+  assert.equal(assessListing(phone,w,[]).buy_limit,12500);
+  assert.equal(assessListing(phone,{...w,min_profit:6000},[]).buy_limit,11500);
+  assert.equal(assessListing(phone,{...w,max_buy_price:10000},[]).buy_limit,10000);
+});
+
+test('market median and range exclude outliers and unknown condition',()=>{
+  const samples=[...market,{...phone,external_id:'outlier',price:999999}];
+  const a=assessListing(phone,radar,samples);
+  assert.equal(a.market.median,21250);
+  assert.equal(a.market.high,21875);
+  assert.equal(assessListing({...phone,condition:''},radar,samples.map(s=>({...s,condition:''}))).expected,null);
+});
+
 test('profit uses exact checked market samples and includes each cost', () => {
   const a=assessListing(phone,radar,market);
   assert.equal(a.market.count,6);
