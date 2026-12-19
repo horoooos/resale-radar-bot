@@ -1,6 +1,11 @@
 name: Collect Avito deals
 on:
   workflow_dispatch:
+    inputs:
+      check_browser:
+        description: Check browser installation without scanning listings
+        type: boolean
+        default: false
   schedule:
     - cron: '*/5 * * * *'
 permissions:
@@ -23,7 +28,7 @@ jobs:
       - uses: actions/cache/restore@v4
         id: browser-cache
         with:
-          path: ~/.cache/camoufox
+          path: ~/.cache/camoucat
           key: camoufox-browser-ubuntu24-159-beta48
       - run: python -m camoufox fetch
         id: fetch-browser
@@ -32,17 +37,29 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.fetch-browser.outcome == 'success'
         with:
-          path: ~/.cache/camoufox
+          path: ~/.cache/camoucat
           key: camoufox-browser-ubuntu24-159-beta48
       - run: sudo apt-get install -y --no-install-recommends libgtk-3-0t64 libdbus-glib-1-2 libasound2t64
+      - name: Verify installed browser
+        if: inputs.check_browser
+        run: |
+          test -d ~/.cache/camoucat/browsers/official
+          xvfb-run -a python - <<'PY'
+          from camoufox.sync_api import Camoufox
+          with Camoufox(headless=False) as browser:
+              page = browser.new_page(viewport={'width':390,'height':844})
+              page.set_content('<title>Ready</title>')
+              assert page.title() == 'Ready'
+          PY
       - name: Scan saved searches and send results to bot
+        if: ${{ !inputs.check_browser }}
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           COLLECTOR_TOKEN: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           SKIP_FIREFOX: ${{ steps.fetch-browser.outcome == 'failure' }}
         run: xvfb-run -a python scripts/collect_avito.py
       - name: Publish daily operational snapshot
-        if: always()
+        if: always() && !inputs.check_browser
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
