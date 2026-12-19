@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS alert_queue (
   PRIMARY KEY(watch_id,external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_alert_retry ON alert_queue(retry_ms);
+CREATE TABLE IF NOT EXISTS assistant_usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS assistant_cache(chat_id INTEGER,external_id TEXT,fingerprint TEXT,answer TEXT,PRIMARY KEY(chat_id,external_id));
 
 CREATE TABLE IF NOT EXISTS watch_listings (
   watch_id INTEGER NOT NULL,

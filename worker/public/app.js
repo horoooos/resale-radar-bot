@@ -139,6 +139,8 @@ async function openAnalysis(id) {
   const marker=a?.market?.mean?Math.max(2,Math.min(96,100*(deal.price-(a.market.low||0))/Math.max(1,(a.market.high||a.market.mean)-(a.market.low||0)))):50;
   $('#deal-content').innerHTML=`${deal.image_url?`<img class="detail-photo" src="${escapeHtml(deal.image_url)}" alt="${escapeHtml(deal.title)}" />`:''}<h3>${escapeHtml(deal.title)}</h3>${line('Покупка',money(deal.price))}
     <button class="deal-open" type="button" data-source-url="${escapeHtml(deal.url)}">Открыть оригинал на мобильном Avito ↗</button>
+    <div class="deal-actions"><button type="button" class="small-button" id="ask-radar">ИИ-разбор</button><button type="button" class="small-button" id="ask-avi">Запрос для Ави</button></div>
+    <div id="advice-result" class="note-panel" style="white-space:pre-wrap;overflow-wrap:anywhere" aria-live="polite" hidden></div>
     ${a?.market.mean?`<div class="market-scale"><div class="scale-track"><i class="scale-dot" style="--marker:${marker}%"></i></div><div class="scale-labels"><span>Покупка: ${money(deal.price)}</span><span>Аналоги: ${money(a.market.low)}–${money(a.market.high)}</span></div></div>`:''}
     <div class="detail-summary"><div class="summary-cell"><span>Быстрая продажа, оценка</span><strong>${money(a?.expected)}</strong></div><div class="summary-cell highlight"><span>Потенциальная прибыль</span><strong>${money(a?.profit)}</strong></div></div>
     ${limit!=null?'<div class="note-panel">'+(limit<Math.max(1,a.min_buy||0)?'В заданном диапазоне нет цены, которая обеспечит нужную прибыль и ROI.':line('Предел покупки по расчёту',money(limit))+(deal.price>limit?'Для достижения цели нужен торг на '+money(deal.price-limit):'Запас до лимита '+money(limit-deal.price)))+'</div>':''}
@@ -161,6 +163,26 @@ async function openAnalysis(id) {
     ${a?.recommendation_search?`<p>Подсказка поиска Avito: ${escapeHtml(a.recommendation_search)}. Это диапазон рекомендации поиска, не оценка состояния данного товара.</p>`:''}
     <h3>Риски по тексту</h3>${a?.risks.length?a.risks.map(r=>`<p class="status-bad">${escapeHtml(r.label)}</p><p class="risk-evidence">«${escapeHtml(r.evidence)}»</p>`).join(''):'<p>В проверенном тексте признаки не найдены либо описание ещё не проверено. Это не подтверждает исправность телефона.</p>'}
     <h3>Описание продавца</h3><p class="description">${escapeHtml(deal.description||'Полное описание пока не получено.')}</p><h3>История наблюдаемых цен</h3><div id="price-history">Загрузка…</div>`;
+  const output=$('#advice-result'), ask=$('#ask-radar');
+  let version=0;
+  ask.onclick=async()=>{
+    const current=++version;
+    output.hidden=false;
+    output.textContent='Изучаю карточку…';
+    ask.disabled=true;
+    try{
+      const result=await api('/api/advice',{method:'POST',body:JSON.stringify({id})});
+      if(version===current)output.textContent='Помощник радара · Cloudflare AI\n\n'+result.answer;
+    }catch(error){if(version===current)output.textContent=error.message;}
+    finally{ask.disabled=false;}
+  };
+  $('#ask-avi').onclick=async()=>{
+    version++;
+    const question='Сравни объявление '+deal.url+' ('+deal.title+', '+deal.price+' ₽) с аналогами той же модели, памяти и состояния. Проверь описание, ремонт, доставку и отзывы продавца. Покажи ссылки на аналоги, диапазон цен и вопросы продавцу. Отметь, каких данных нет.';
+    output.hidden=false;
+    output.textContent='Вставьте в чат с Ави, если он доступен в вашем приложении Avito.\n\n'+question;
+    try{await navigator.clipboard.writeText(question);toast('Запрос скопирован');}catch{output.style.userSelect='text';}
+  };
   const offer=$('#offer-price');
   if(offer){
     const preview=()=>{
