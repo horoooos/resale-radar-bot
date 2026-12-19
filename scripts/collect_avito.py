@@ -3,6 +3,7 @@
 This is an independent adapter, not a copy of upstream AGPL application code.
 """
 import asyncio
+from contextlib import AsyncExitStack
 import base64
 from datetime import datetime, timezone
 import json
@@ -14,7 +15,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from camoufox.async_api import AsyncCamoufox
-from mobile_avito import mobile_url, parse_mobile_facts
+from mobile_avito import mobile_url, parse_mobile_facts, mobile_description
 from browser_context import open_context
 
 BASE = os.environ['WORKER_URL'].strip().rstrip('/')
@@ -78,11 +79,17 @@ async def details(context, row):
             try: await expand.first.click(timeout=1500)
             except Exception: pass
         description = page.locator('[data-marker="item-view/item-description"], [data-marker="item-description"], [itemprop="description"]').first
-        await description.wait_for(timeout=10000)
-        mobile_facts=parse_mobile_facts((await page.locator('body').inner_text())[:30000])
+        try:
+            await description.wait_for(timeout=5000)
+            text = (await description.inner_text(timeout=2000)).strip()
+        except Exception:
+            text = ''
+        body = (await page.locator('body').inner_text())[:30000]
+        mobile_facts=parse_mobile_facts(body)
         result.update(mobile_facts)
         result['mobile_fields_version']=1
-        text = (await description.inner_text()).strip()
+        if len(text)<15:
+            text = mobile_description(body)
         if len(text) < 15:
             return result
         result['description'] = text[:12000]
@@ -179,14 +186,30 @@ async def main():
     if not watches:
         print('No saved Avito searches; nothing to scan.')
         return
-    async with AsyncCamoufox(headless=False, humanize=True) as browser:
-        stored=api('/collector/session?engine=camoufox').get('state')
-        async def discard_camoufox():
-            api('/collector/session', {'engine':'camoufox','state':{'cookies':[],'origins':[]}})
-        context = await open_context(browser, {'viewport':{'width':390,'height':844},'has_touch':True}, stored, discard_camoufox)
-        fallback_driver=None
-        fallback_browser=None
+    async with AsyncExitStack() as stack:
+        async def start_mobile(name):
+            if name=='camoufox':
+                browser=await stack.enter_async_context(AsyncCamoufox(headless=False,humanize=True))
+                options={'viewport':{'width':390,'height':844},'has_touch':True}
+            else:
+                from patchright.async_api import async_playwright
+                driver=await stack.enter_async_context(async_playwright())
+                browser=await driver.chromium.launch(channel='chrome',headless=False)
+                stack.push_async_callback(browser.close)
+                options=driver.devices['Pixel 7']
+            stored=api('/collector/session?engine='+name).get('state')
+            async def discard():
+                api('/collector/session', {'engine':name,'state':{'cookies':[],'origins':[]}})
+            return await open_context(browser,options,stored,discard)
         engine='camoufox'
+        try:
+            if os.getenv('SKIP_FIREFOX')=='true':
+                raise RuntimeError('Browser download unavailable')
+            context=await start_mobile(engine)
+        except Exception as exc:
+            print('Primary browser unavailable:',type(exc).__name__,flush=True)
+            engine='chrome'
+            context=await start_mobile(engine)
         failed = 0
         try:
             for index, watch in enumerate(watches):
@@ -202,18 +225,15 @@ async def main():
                         await page.goto(url, wait_until='domcontentloaded', timeout=45000)
                         cards = await catalog_cards(page)
                     except Exception:
+                        if engine=='chrome':
+                            raise RuntimeError('Chrome: '+(await page.title())[:100]) from None
                         first_error=(await page.title())[:150]
                         print(json.dumps({'engine':'camoufox-mobile','status':'unavailable','fallback':'chrome-mobile','pause_seconds':30}),flush=True)
                         api('/collector/session',{'engine':'camoufox','state':{'cookies':[],'origins':[]}})
                         await page.close()
                         await asyncio.sleep(30)
-                        from patchright.async_api import async_playwright
-                        fallback_driver=await async_playwright().start()
-                        fallback_browser=await fallback_driver.chromium.launch(channel='chrome',headless=False,args=['--use-gl=angle','--use-angle=gl-egl','--ignore-gpu-blocklist'])
-                        stored=api('/collector/session?engine=chrome').get('state')
-                        async def discard_chrome():
-                            api('/collector/session', {'engine':'chrome','state':{'cookies':[],'origins':[]}})
-                        context=await open_context(fallback_browser, fallback_driver.devices['Pixel 7'], stored, discard_chrome)
+                        await context.close()
+                        context=await start_mobile('chrome')
                         engine='chrome'
                         page=await context.new_page()
                         await page.goto(url,wait_until='domcontentloaded',timeout=45000)
@@ -274,10 +294,6 @@ async def main():
                     await page.close()
         finally:
             await context.close()
-            if fallback_browser:
-                await fallback_browser.close()
-            if fallback_driver:
-                await fallback_driver.stop()
         if failed:
             raise SystemExit(1)
 

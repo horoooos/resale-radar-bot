@@ -11,6 +11,13 @@ def mobile_url(value):
     return urlunsplit(('https','m.avito.ru',parsed.path,parsed.query,parsed.fragment))
 
 
+def mobile_description(text):
+    section = re.search(r'(?im)^[ \t]*Описание[ \t]*$\n([\s\S]+?)\n[ \t]*(?:Местоположение|Расположение|Продавец|Похожие объявления|Рекомендации|Найти больше вариантов)[ \t]*$', text)
+    if not section or re.search(r'(?im)^\s*Читать (полностью|подробнее)\s*$',section[1]):
+        return ''
+    return section[1].strip()
+
+
 def parse_mobile_facts(text):
     text=text.replace('\xa0',' ').replace('\u202f',' ')
     labels={'above':'Цена выше рыночной','market':'Рыночная цена','below':'Цена ниже рыночной'}
