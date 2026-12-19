@@ -175,7 +175,14 @@ async function openAnalysis(id) {
     try{
       const result=await api('/api/advice',{method:'POST',body:JSON.stringify({id})});
       if(version===current)output.textContent='Помощник радара · Cloudflare AI\n\n'+result.answer;
-    }catch(error){if(version===current)output.textContent=error.message;}
+    }catch(error){
+      if(version===current)output.textContent=error.message+'\n\nПамятка по карточке · без ИИ\n'+[
+        a?.risks?.length?'Уточните у продавца: '+a.risks.map(r=>r.label).join(', '):'Попросите показать экран, камеры, микрофон и зарядку на видео.',
+        a?.battery!=null?'Попросите подтвердить ёмкость АКБ '+a.battery+'% на экране устройства.':'Уточните износ АКБ и менялся ли аккумулятор.',
+        /iphone|айфон/i.test(deal.title)?'Проверьте выход из Apple ID и отключение «Локатора» до оплаты.':'Проверьте удаление аккаунтов и активацию после сброса до оплаты.',
+        a?.delivery===true?'Уточните возможность проверки при получении.':'Уточните условия встречи и проверки телефона.'
+      ].join('\n\n');
+    }
     finally{ask.disabled=false;}
   };
   $('#ask-avi').onclick=async()=>{

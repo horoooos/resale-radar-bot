@@ -43,6 +43,10 @@ with sync_playwright() as pw:
     page.add_init_script("window.Telegram={WebApp:{initData:'test-fixture',ready(){},expand(){},setHeaderColor(){},setBackgroundColor(){}}}")
     page.goto('http://127.0.0.1:8765/')
     page.locator('.bottom-nav [data-tab=searches]').click()
+    page.locator('[data-mobile]').click()
+    expect(page.locator('#mobile-modal')).to_be_visible()
+    page.locator('#mobile-modal [data-close]').click()
+    expect(page.locator('#mobile-modal')).not_to_be_visible()
     page.get_by_role('button',name='Настроить',exact=True).click()
     assert page.locator('[name=watch_id]').first.input_value()=='7'
     page.locator('[name=delivery_only]').check()
@@ -72,6 +76,8 @@ with sync_playwright() as pw:
     expect(page.locator('#deal-modal')).to_be_visible()
     assert '<script>' in page.locator('#deal-content').inner_text()
     assert page.evaluate('window.pwned') is None
+    page.locator('#ask-avi').click()
+    expect(page.locator('#advice-result')).to_contain_text('https://www.avito.ru/example2')
     page.locator('#offer-price').fill('12500')
     expect(page.locator('#offer-result')).to_contain_text(re.compile(r'3\s500.*28\.0%'))
     page.locator('#deal-modal [data-buy]').click()

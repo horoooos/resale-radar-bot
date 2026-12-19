@@ -4,6 +4,28 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 
 const source = readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8');
+const {mobileEvent,mobileHash}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {mobileEvent,mobileHash};').toString('base64'));
+
+test('mobile notices filter prices, reject chat text, deduplicate and respect revocation',async t=>{
+  const env=scanDatabase(),original=globalThis.fetch,key='a'.repeat(64);
+  t.after(()=>{env.db.close();globalThis.fetch=original;});
+  env.db.exec('UPDATE watches SET max_buy_price=15000');
+  env.db.prepare('INSERT INTO mobile_keys(watch_id,digest) VALUES(1,?)').run(await mobileHash(key));
+  const messages=[];
+  globalThis.fetch=async (_,options)=>{messages.push(JSON.parse(options.body));return Response.json({ok:true,result:{}});};
+  const post=body=>mobileEvent(new Request('https://app/api/mobile-event',{method:'POST',headers:{authorization:'Bearer '+key},body:JSON.stringify(body)}),env);
+  assert.equal((await post({test:true})).status,200);
+  assert.equal((await post({model:'personal text',price:10000})).status,400);
+  await post({model:'iphone 13',price:18000});
+  assert.equal(messages.length,0);
+  await post({model:'iphone 13',price:14000});
+  await post({model:'iphone 13',price:14000});
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].chat_id,123);
+  env.db.exec('DELETE FROM watches');
+  assert.equal(env.db.prepare('SELECT COUNT(*) AS n FROM mobile_keys').get().n,0);
+  assert.equal((await post({test:true})).status,403);
+});
 const {backupScan,retryAlerts,processListings}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {backupScan,retryAlerts,processListings};').toString('base64'));
 
 function scanDatabase(){
