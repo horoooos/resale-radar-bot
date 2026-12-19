@@ -1,0 +1,36 @@
+name: Build Android notification adapter
+on:
+  workflow_dispatch:
+  push:
+    paths: ['mobile/**','.github/workflows/mobile.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile, test filters and sign APK
+        working-directory: mobile
+        run: |
+          set -eu
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir classes dex
+          javac -encoding UTF-8 --release 8 -classpath "$sdk" -d classes *.java
+          java -cp classes ru.radar.avitoalerts.Filter
+          d8 --min-api 26 --lib "$sdk" --output dex classes/ru/radar/avitoalerts/*.class
+          aapt2 link -I "$sdk" --manifest AndroidManifest.xml -o app.apk
+          zip -j app.apk dex/classes.dex
+          zipalign -f 4 app.apk aligned.apk
+          export SIGN_PASS="$(openssl rand -hex 32)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/radar.p12" -storepass:env SIGN_PASS -alias radar -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=Resale Radar"
+          apksigner sign --ks "$RUNNER_TEMP/radar.p12" --ks-pass env:SIGN_PASS --out Radar.apk aligned.apk
+          apksigner verify Radar.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Radar-Android
+          path: mobile/Radar.apk
