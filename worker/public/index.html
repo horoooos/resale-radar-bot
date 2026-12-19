@@ -119,6 +119,15 @@
       </form>
     </dialog>
 
+    <dialog id="mobile-modal"><div class="deal-modal-body">
+      <div class="modal-head"><h2>Уведомления Avito</h2><button class="close" type="button" data-close aria-label="Закрыть">×</button></div>
+      <p>Включите уведомления сохранённого поиска в Avito. На Android 8 и новее установите приложение радара, вставьте ключ и разрешите доступ к уведомлениям.</p>
+      <button class="deal-open" type="button" data-source-url="https://resale-radar-bot.v039ro73.workers.dev/android/Radar.apk">Скачать для Android ↗</button>
+      <p>Телефон передаёт распознанную модель и цену или сигнал о новых объявлениях. Уведомления из разных поисков Avito могут смешиваться. Здесь применяется только диапазон цен.</p>
+      <button class="primary" id="issue-key" type="button">Создать ключ</button>
+      <label id="key-box" hidden>Только для вашего телефона<input id="mobile-key" readonly autocomplete="off"></label>
+      <button class="small-button" id="revoke-key" type="button">Отключить телефон</button>
+    </div></dialog>
     <dialog id="listing-modal">
       <form id="listing-form" method="dialog">
         <div class="modal-head"><div><p class="eyebrow">РУЧНАЯ ПРОВЕРКА</p><h2>Объявление</h2></div><button class="close" type="button" data-close aria-label="Закрыть">×</button></div>

@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS alert_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_alert_retry ON alert_queue(retry_ms);
 CREATE TABLE IF NOT EXISTS assistant_usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mobile_keys(watch_id INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL, last_seen TEXT, last_event TEXT, last_sent INTEGER DEFAULT 0);
+CREATE TRIGGER IF NOT EXISTS remove_mobile_key AFTER DELETE ON watches BEGIN DELETE FROM mobile_keys WHERE watch_id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS assistant_cache(chat_id INTEGER,external_id TEXT,fingerprint TEXT,answer TEXT,PRIMARY KEY(chat_id,external_id));
 
 CREATE TABLE IF NOT EXISTS watch_listings (

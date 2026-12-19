@@ -75,6 +75,8 @@ function renderWatches(watches) {
       <h3>${escapeHtml(watch.query)}</h3>
       <div class="watch-actions"><button type="button" class="small-button" data-edit="${watch.id}">Настроить</button><button type="button" class="small-button" data-toggle="${watch.id}">${watch.enabled ? 'Пауза' : 'Возобновить'}</button>${!watch.enabled ? '<span class="chip">На паузе</span>' : ''}</div>
       <button class="delete" data-delete="${watch.id}" aria-label="Удалить фильтр">×</button>
+      ${watch.source_url?`<button class="small-button" type="button" data-mobile="${watch.id}">Android · ${watch.mobile_seen?'подключён':watch.mobile_key?'ключ создан':'подключить'}</button>
+      ${watch.mobile_seen?`<p class="field-note">${localTime(watch.mobile_seen)} · ${escapeHtml(watch.mobile_event||'Ключ проверен')}</p>`:''}`:''}
       <div class="watch-meta">
         <span class="chip">до ${rubles.format(watch.max_buy_price)} ₽</span>
         <span class="chip">прибыль от ${rubles.format(watch.min_profit)} ₽</span>
@@ -257,7 +259,39 @@ async function load() {
   }
 }
 
+const phoneModal=$('#mobile-modal');
+phoneModal.onclose=()=>{$('#mobile-key').value='';$('#key-box').hidden=true;load();};
+$('#mobile-key').onclick=e=>e.target.select();
+async function changePhoneKey(revoke){
+  const watch_id=Number(phoneModal.dataset.watch);
+  if(!revoke&&phoneModal.dataset.exists==='yes'&&!confirm('Заменить ключ? На телефоне нужно будет ввести новый.'))return;
+  $('#issue-key').disabled=$('#revoke-key').disabled=true;
+  try{
+    const data=await api('/api/mobile-key',{method:'POST',body:JSON.stringify({watch_id,revoke})});
+    if(revoke){phoneModal.close();toast('Ключ отключён');return;}
+    if(!phoneModal.open||Number(phoneModal.dataset.watch)!==watch_id)return;
+    phoneModal.dataset.exists='yes';
+    $('#key-box').hidden=false;
+    $('#mobile-key').value=data.token;
+    $('#mobile-key').select();
+    $('#revoke-key').hidden=false;
+    $('#issue-key').textContent='Заменить ключ';
+  }catch(error){phoneModal.close();toast(error.message,true);}
+  finally{$('#issue-key').disabled=$('#revoke-key').disabled=false;}
+}
+$('#issue-key').onclick=()=>changePhoneKey(false);
+$('#revoke-key').onclick=()=>changePhoneKey(true);
 document.addEventListener("click", async (event) => {
+  const phone=event.target.closest('[data-mobile]');
+  if(phone){
+    const watch=dashboard.watches.find(w=>w.id===Number(phone.dataset.mobile));
+    phoneModal.dataset.watch=watch.id;
+    phoneModal.dataset.exists=watch.mobile_key?'yes':'no';
+    $('#issue-key').textContent=watch.mobile_key?'Заменить ключ':'Создать ключ';
+    $('#revoke-key').hidden=!watch.mobile_key;
+    phoneModal.showModal();
+    return;
+  }
   const tab=event.target.closest('[data-tab]');
   if(tab){setPage(tab.dataset.tab);return;}
   const filters=event.target.closest('[data-show-filters]');

@@ -23,6 +23,6 @@ if(process.env.CHECK_ADVICE==='true'){
   const item=dashboard.deals.find(d=>d.description)||dashboard.deals[0];
   const response=await fetch(base+'/api/advice',{method:'POST',headers:{'X-Telegram-Init-Data':params.toString(),'Content-Type':'application/json'},body:JSON.stringify({id:item.external_id})});
   const data=await response.json();
-  if(!response.ok||!data.answer)throw new Error('AI check failed HTTP '+response.status);
+  if(!response.ok||!data.answer)throw new Error('AI check failed HTTP '+response.status+' '+data.reason);
   console.log('AI answer length:',data.answer.length,'Cyrillic:',/[а-я]/i.test(data.answer));
 }
