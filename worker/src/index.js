@@ -15,7 +15,7 @@ function escapeHtml(value) {
 }
 
 async function deleteWatch(env, watchId, chatId) {
-  const tables = ['watch_sources', 'watch_options', 'scan_status', 'scan_success', 'backup_scan', 'watch_listings', 'assessments', 'deal_results', 'deal_results_v2', 'notifications'];
+  const tables = ['watch_sources', 'watch_options', 'scan_status', 'scan_success', 'backup_scan', 'alert_queue', 'watch_listings', 'assessments', 'deal_results', 'deal_results_v2', 'notifications'];
   const statements = tables.map(table => env.DB.prepare(
     `DELETE FROM ${table} WHERE watch_id IN (SELECT id FROM watches WHERE id = ? AND chat_id = ?)`,
   ).bind(watchId, chatId));
@@ -43,10 +43,13 @@ async function telegram(env, method, payload) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(12000),
   });
   const result = await response.json();
   if (!response.ok || !result.ok) {
-    throw new Error(`Telegram ${method}: ${result.description || response.status}`);
+    const error=new Error(`Telegram ${method}: ${result.description || response.status}`);
+    error.retryAfter=Number(result.parameters?.retry_after)||0;
+    throw error;
   }
   return result.result;
 }
@@ -581,7 +584,8 @@ async function sendDeal(env, chatId, listing, result) {
         parse_mode: "HTML",
         reply_markup: replyMarkup,
       });
-    } catch {
+    } catch (error) {
+      if(error.retryAfter)throw error;
       // Если источник не разрешает Telegram загрузить фото, отправляем обычное сообщение.
     }
   }
@@ -609,6 +613,27 @@ async function marketSamples(env, listing) {
   return results.map(row=>JSON.parse(row.payload));
 }
 
+async function retryAlerts(env) {
+  const now=Date.now();
+  await env.DB.prepare('DELETE FROM alert_queue WHERE created_ms<=?').bind(now-1800000).run();
+  const {results}=await env.DB.prepare(`SELECT w.*,o.options_json,l.raw_json,q.price AS queued_price,q.attempts,q.external_id
+    FROM alert_queue q JOIN watches w ON w.id=q.watch_id JOIN listings l ON l.external_id=q.external_id
+    LEFT JOIN watch_options o ON o.watch_id=w.id
+    LEFT JOIN notifications n ON n.watch_id=w.id AND n.external_id=q.external_id
+    WHERE q.retry_ms<=? AND w.enabled=1 AND n.external_id IS NULL AND q.attempts<4 ORDER BY q.retry_ms LIMIT 2`).bind(now).all();
+  for(const watch of results){
+    if(!isAllowed(watch.chat_id,env))continue;
+    const listing=JSON.parse(watch.raw_json);
+    watch.options=watchOptions(JSON.parse(watch.options_json||'{}'));
+    const analysis=assessListing(listing,watch,await marketSamples(env,listing));
+    if(!analysis.eligible||watch.queued_price!==listing.price){
+      await env.DB.prepare('DELETE FROM alert_queue WHERE watch_id=? AND external_id=?').bind(watch.id,watch.external_id).run();
+      continue;
+    }
+    await deliverAlert(env,watch,listing,analysis,true);
+  }
+}
+
 async function processListings(env, input, sourceWatch = null) {
   const watches = sourceWatch ? [sourceWatch] : (await env.DB.prepare("SELECT w.*,o.options_json FROM watches w LEFT JOIN watch_options o ON o.watch_id=w.id WHERE w.enabled=1").all()).results.map(w=>({...w,options:watchOptions(JSON.parse(w.options_json||'{}'))}));
   const validated = input.map(validateListing);
@@ -632,12 +657,34 @@ async function processListings(env, input, sourceWatch = null) {
         .bind(watch.id, listing.external_id)
         .first();
       if (alreadySent) continue;
-      const result = { expected:analysis.expected, costs:analysis.total_costs, profit:analysis.profit, roi:analysis.roi, confidence:analysis.confidence, count:analysis.market.count };
       if (!sourceWatch) await env.DB.prepare("INSERT OR IGNORE INTO watch_listings(watch_id,external_id) VALUES (?,?)")
         .bind(watch.id, listing.external_id).run();
+      if(await deliverAlert(env,watch,listing,analysis,false))sent++;
+    }
+  }
+  return sent;
+}
+
+async function deliverAlert(env, watch, listing, analysis, retry) {
+      const now=Date.now();
+      const lease=retry
+        ? await env.DB.prepare('UPDATE alert_queue SET attempts=attempts+1,retry_ms=? WHERE watch_id=? AND external_id=? AND retry_ms<=?').bind(now+300000,watch.id,listing.external_id,now).run()
+        : await env.DB.prepare('INSERT OR IGNORE INTO alert_queue VALUES (?,?,?,?,?,1)').bind(watch.id,listing.external_id,listing.price,now,now+300000).run();
+      if(!lease.meta.changes)return false;
+      const result = { expected:analysis.expected, costs:analysis.total_costs, profit:analysis.profit, roi:analysis.roi, confidence:analysis.confidence, count:analysis.market.count };
       const deliveryLabel = analysis.delivery === true ? 'доступна по карточке/описанию' : analysis.delivery === false ? 'нет' : 'не подтверждена';
       const enhanced = { ...listing, title:listing.title, analysis_caption: `Доставка: ${deliveryLabel}\nСостояние по продавцу: ${listing.condition || 'не указано'}\nРиски: ${analysis.risks.map(r=>r.label).join(', ') || 'по проверенному тексту не выявлены'}\nРезерв расходов включён.` };
-      await sendDeal(env, watch.chat_id, enhanced, result);
+      try {
+        await sendDeal(env, watch.chat_id, enhanced, result);
+      } catch(error) {
+        const delay=Math.max(300000,1000*(error.retryAfter||0));
+        await env.DB.prepare('UPDATE alert_queue SET retry_ms=? WHERE watch_id=? AND external_id=?')
+          .bind(Date.now()+delay,watch.id,listing.external_id).run();
+        return false;
+      }
+      await env.DB.prepare("INSERT OR IGNORE INTO notifications (watch_id, external_id) VALUES (?, ?)")
+        .bind(watch.id, listing.external_id).run();
+      await env.DB.prepare('DELETE FROM alert_queue WHERE watch_id=? AND external_id=?').bind(watch.id,listing.external_id).run();
       await env.DB.prepare(
         `INSERT OR REPLACE INTO deal_results_v2
          (watch_id, external_id, expected, costs, profit, roi, confidence, created_at)
@@ -651,13 +698,7 @@ async function processListings(env, input, sourceWatch = null) {
         result.roi,
         result.confidence,
       ).run();
-      await env.DB.prepare("INSERT OR IGNORE INTO notifications (watch_id, external_id) VALUES (?, ?)")
-        .bind(watch.id, listing.external_id)
-        .run();
-      sent += 1;
-    }
-  }
-  return sent;
+      return true;
 }
 
 async function command(env, message) {
@@ -986,7 +1027,14 @@ export default {
     if (request.method === "POST" && url.pathname === "/telegram/webhook") {
       return webhook(request, env, ctx);
     }
-    if (url.pathname === "/health") return json({ ok: true, service: "resale-radar" });
+    if (url.pathname === "/health") {
+      try {
+        const tick=await env.DB.prepare("SELECT tick_at, tick_at>=datetime('now','-15 minutes') AS recent FROM scheduler_health WHERE id=1").first();
+        return json({ok:true,service:'resale-radar',database:'ok',scheduler:tick?(tick.recent?'active':'late'):'waiting',last_tick_utc:tick?.tick_at||null});
+      } catch {
+        return json({ok:false,service:'resale-radar',database:'unavailable'},503);
+      }
+    }
     if (url.pathname.startsWith("/api/")) return api(request, env, url);
     return env.ASSETS.fetch(request);
   },
@@ -994,6 +1042,7 @@ export default {
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(scanFeed(env));
     ctx.waitUntil(backupScan(env));
+    ctx.waitUntil(retryAlerts(env));
   },
 };
 

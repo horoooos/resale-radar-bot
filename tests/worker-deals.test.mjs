@@ -1,8 +1,63 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 
 const source = readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8');
+const {backupScan,retryAlerts,processListings}=await import('data:text/javascript;base64,'+Buffer.from(source+'\nexport {backupScan,retryAlerts,processListings};').toString('base64'));
+
+function scanDatabase(){
+  const db=new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('../worker/schema.sql',import.meta.url),'utf8'));
+  db.exec(`INSERT INTO watches(id,chat_id,query,min_profit,min_roi,sale_fee_percent,fixed_costs)
+    VALUES(1,123,'phones',1000,10,5,500);
+    INSERT INTO watch_sources VALUES(1,'https://www.avito.ru/all/telefony?f=abc%2Bdef');`);
+  const DB={
+    prepare(sql){
+      const stmt=db.prepare(sql);
+      return {args:[],bind(...args){this.args=args;return this;},
+        first(){return stmt.get(...this.args);},all(){return {results:stmt.all(...this.args)};},
+        run(){return {meta:stmt.run(...this.args)};}};
+    },
+    batch(queries){return queries.map(q=>q.run());}
+  };
+  return {db,DB,ALLOWED_USER_IDS:'123',TELEGRAM_WEBHOOK_SECRET:'fixture'};
+}
+
+test('cloud backup respects Retry-After, preserves the last good scan and skips paused searches',async t=>{
+  const env=scanDatabase();
+  const previous=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=previous;env.db.close();});
+  env.db.exec("INSERT INTO scan_success VALUES(1,'2026-01-01 10:00:00',20,'github')");
+  const urls=[];
+  globalThis.fetch=async url=>{urls.push(url.href);return new Response('',{status:429,headers:{'retry-after':'7200'}});};
+  const start=Date.now();
+  await backupScan(env);
+  await backupScan(env);
+  const state=env.db.prepare('SELECT * FROM backup_scan').get();
+  assert.equal(state.status,'http_429');
+  assert.ok(state.retry_at>=start+7200000);
+  assert.equal(env.db.prepare('SELECT item_count FROM scan_success').get().item_count,20);
+  env.db.exec('UPDATE watches SET enabled=0; UPDATE backup_scan SET retry_at=0');
+  await backupScan(env);
+  assert.deepEqual(urls,['https://m.avito.ru/all/telefony?f=abc%2Bdef']);
+});
+
+test('only completed batches advance the last successful refresh',async t=>{
+  const env=scanDatabase();
+  t.after(()=>env.db.close());
+  const post=async(path,body)=>{
+    const url=new URL('https://app/collector/'+path);
+    return collector(new Request(url,{method:'POST',headers:{'X-Collector-Token':'fixture'},body:JSON.stringify({watch_id:1,...body})}),env,url);
+  };
+  await post('results',{items:[{...listing,detail_status:'pending'}]});
+  assert.equal(env.db.prepare('SELECT * FROM scan_success').get(),undefined);
+  assert.equal((await post('status',{count:0})).status,400);
+  await post('status',{count:1});
+  await post('results',{error:'unavailable'});
+  assert.equal(env.db.prepare('SELECT item_count FROM scan_success').get().item_count,1);
+  assert.equal(env.db.prepare('SELECT error FROM scan_status').get().error,'unavailable');
+});
 const { validateListing, sendDeal, collector, comparableKey, inspectListing, assessListing, watchOptions, tradeFields, deleteWatch } = await import(`data:text/javascript;base64,${Buffer.from(source + '\nexport { validateListing, sendDeal, collector, comparableKey, inspectListing, assessListing, watchOptions, tradeFields, deleteWatch };').toString('base64')}`);
 const listing = { external_id: 'test', title: 'Телефон', price: 10000, url: 'https://example.com/item', image_url: 'https://example.com/photo.jpg', description:'Полностью исправный телефон, всё проверено продавцом.', detail_status:'complete' };
 const result = { expected: 15000, costs: 1000, profit: 4000, roi: 40, confidence: 'задана пользователем', count: 0 };
@@ -12,7 +67,7 @@ test('radar deletion is one owner-scoped transaction and preserves trade history
   const DB={prepare(sql){return {bind(...values){return {sql,values};}};},async batch(batch){statements=batch;return batch.map((_,i)=>({meta:{changes:i===batch.length-1?1:2}}));}};
   const result=await deleteWatch({DB},7,815803688);
   assert.equal(result.meta.changes,1);
-  assert.equal(statements.length,11);
+  assert.equal(statements.length,12);
   for(const statement of statements){
     assert.match(statement.sql,/chat_id = \?/);
     assert.deepEqual(statement.values,[7,815803688]);
@@ -51,6 +106,29 @@ test('description checks distinguish unknown delivery, negative delivery and sel
 });
 
 const phone={...listing,title:'iPhone 11, 128 ГБ',price:10000,category:'Телефоны',delivery:true,condition:'Б/у'};
+
+test('Telegram outage queues once, recovers and drops a changed price',async t=>{
+  const env=scanDatabase();
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;env.db.close();});
+  env.db.exec('UPDATE watches SET expected_sale_price=20000');
+  const w=env.db.prepare('SELECT * FROM watches').get();
+  const items=['a','b'].map(external_id=>({...phone,image_url:'',external_id}));
+  let calls=0;
+  globalThis.fetch=async()=>{calls++;return Response.json({ok:false,parameters:{retry_after:800}},{status:429});};
+  assert.equal(await processListings(env,items,w),0);
+  assert.equal(await processListings(env,items,w),0);
+  await retryAlerts(env);
+  assert.equal(calls,2);
+  assert.equal(env.db.prepare('SELECT COUNT(*) AS n FROM alert_queue WHERE retry_ms-created_ms>=800000').get().n,2);
+  env.db.exec("UPDATE alert_queue SET retry_ms=0;UPDATE listings SET raw_json=json_set(raw_json,'$.price',11000) WHERE external_id='b'");
+  globalThis.fetch=async()=>{calls++;return Response.json({ok:true,result:{}});};
+  await retryAlerts(env);
+  await retryAlerts(env);
+  assert.equal(calls,3);
+  assert.equal(env.db.prepare('SELECT COUNT(*) AS n FROM alert_queue').get().n,0);
+  assert.equal(env.db.prepare('SELECT external_id FROM notifications').get().external_id,'a');
+});
 const market=Array.from({length:6},(_,i)=>({...phone,external_id:`market-${i}`,price:20000+i*500}));
 const radar={min_profit:2000,min_roi:15,max_buy_price:15000,expected_sale_price:null,options:watchOptions({min_comparables:5})};
 

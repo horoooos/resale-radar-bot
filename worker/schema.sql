@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS backup_scan (
 CREATE TABLE IF NOT EXISTS scheduler_health (
   id INTEGER PRIMARY KEY, tick_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alert_queue (
+  watch_id INTEGER NOT NULL, external_id TEXT NOT NULL, price INTEGER NOT NULL,
+  created_ms INTEGER NOT NULL, retry_ms INTEGER NOT NULL, attempts INTEGER NOT NULL,
+  PRIMARY KEY(watch_id,external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_alert_retry ON alert_queue(retry_ms);
 
 CREATE TABLE IF NOT EXISTS watch_listings (
   watch_id INTEGER NOT NULL,
