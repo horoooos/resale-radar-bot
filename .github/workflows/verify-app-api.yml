@@ -1,6 +1,10 @@
 name: Verify live Mini App API
 on:
   workflow_dispatch:
+    inputs:
+      check_advice:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -15,4 +19,5 @@ jobs:
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHECK_ADVICE: ${{ inputs.check_advice }}
         run: node scripts/verify_app_api.mjs

@@ -19,3 +19,10 @@ console.log(JSON.stringify({monitor:dashboard.watches.map(w=>({tick:w.scheduler_
 console.log(JSON.stringify({dashboard:'ok',trades:'ok',radars:dashboard.watches.length,visible_listings:dashboard.deals.length,analyzed:analyzed.length,full_descriptions:analyzed.filter(d=>d.analysis.details_checked).length,delivery_confirmed:analyzed.filter(d=>d.analysis.delivery===true).length,avito_ratings:dashboard.deals.filter(d=>d.avito_price_status!=='unknown').length,trade_records:trades.trades.length}));
 if(dashboard.deals.length)await get('/api/history/'+encodeURIComponent(dashboard.deals[0].external_id));
 console.log('Owned listing history: ok. No writes performed.');
+if(process.env.CHECK_ADVICE==='true'){
+  const item=dashboard.deals.find(d=>d.description)||dashboard.deals[0];
+  const response=await fetch(base+'/api/advice',{method:'POST',headers:{'X-Telegram-Init-Data':params.toString(),'Content-Type':'application/json'},body:JSON.stringify({id:item.external_id})});
+  const data=await response.json();
+  if(!response.ok||!data.answer)throw new Error('AI check failed HTTP '+response.status);
+  console.log('AI answer length:',data.answer.length,'Cyrillic:',/[а-я]/i.test(data.answer));
+}
