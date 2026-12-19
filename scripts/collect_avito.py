@@ -167,7 +167,6 @@ def upload(watch_id, items):
     sent=0
     for offset in range(0,len(items),3):
         sent += api('/collector/results',{'watch_id':watch_id,'items':items[offset:offset+3]})['sent']
-    api('/collector/status',{'watch_id':watch_id,'count':len(items)})
     return sent
 
 
@@ -297,6 +296,7 @@ async def main():
                     market_count = await collect_market(context, items, set(configuration.get('market_keys', [])), cache)
                     if market_count:
                         sent += upload(watch['id'],items)
+                    api('/collector/status',{'watch_id':watch['id'],'count':len(items)})
                     print(json.dumps({'engine':engine+'-mobile','watch_id': watch['id'], 'received': len(items), 'details':sum(i.get('detail_status') == 'complete' for i in items), 'market_samples':market_count, 'photos': sum(bool(i.get('image_data')) for i in items), 'sent': sent}), flush=True)
                 except Exception as error:
                     failed += 1

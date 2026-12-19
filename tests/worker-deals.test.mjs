@@ -12,7 +12,7 @@ test('radar deletion is one owner-scoped transaction and preserves trade history
   const DB={prepare(sql){return {bind(...values){return {sql,values};}};},async batch(batch){statements=batch;return batch.map((_,i)=>({meta:{changes:i===batch.length-1?1:2}}));}};
   const result=await deleteWatch({DB},7,815803688);
   assert.equal(result.meta.changes,1);
-  assert.equal(statements.length,9);
+  assert.equal(statements.length,11);
   for(const statement of statements){
     assert.match(statement.sql,/chat_id = \?/);
     assert.deepEqual(statement.values,[7,815803688]);

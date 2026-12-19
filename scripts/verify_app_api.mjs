@@ -15,6 +15,7 @@ const dashboard=await get('/api/dashboard');
 const trades=await get('/api/trades');
 if(!Array.isArray(dashboard.watches)||!Array.isArray(dashboard.deals)||!Array.isArray(trades.trades))throw new Error('Unexpected API response');
 const analyzed=dashboard.deals.filter(d=>d.analysis);
+console.log(JSON.stringify({monitor:dashboard.watches.map(w=>({tick:w.scheduler_tick,backup:w.backup_status,lastSuccess:w.last_success,source:w.last_source,primaryFailed:Boolean(w.scan_error)}))}));
 console.log(JSON.stringify({dashboard:'ok',trades:'ok',radars:dashboard.watches.length,visible_listings:dashboard.deals.length,analyzed:analyzed.length,full_descriptions:analyzed.filter(d=>d.analysis.details_checked).length,delivery_confirmed:analyzed.filter(d=>d.analysis.delivery===true).length,avito_ratings:dashboard.deals.filter(d=>d.avito_price_status!=='unknown').length,trade_records:trades.trades.length}));
 if(dashboard.deals.length)await get('/api/history/'+encodeURIComponent(dashboard.deals[0].external_id));
 console.log('Owned listing history: ok. No writes performed.');

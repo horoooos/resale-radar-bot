@@ -38,6 +38,19 @@ CREATE TABLE IF NOT EXISTS scan_status (
   error TEXT
 );
 
+CREATE TABLE IF NOT EXISTS scan_success (
+  watch_id INTEGER PRIMARY KEY, checked_at TEXT NOT NULL, item_count INTEGER NOT NULL, source TEXT NOT NULL
+);
+INSERT OR IGNORE INTO scan_success(watch_id,checked_at,item_count,source)
+  SELECT watch_id,scanned_at,item_count,'github' FROM scan_status WHERE error IS NULL AND item_count>0;
+CREATE TABLE IF NOT EXISTS backup_scan (
+  watch_id INTEGER PRIMARY KEY, attempted_at INTEGER NOT NULL, retry_at INTEGER NOT NULL,
+  failures INTEGER NOT NULL, status TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scheduler_health (
+  id INTEGER PRIMARY KEY, tick_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS watch_listings (
   watch_id INTEGER NOT NULL,
   external_id TEXT NOT NULL,

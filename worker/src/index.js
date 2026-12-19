@@ -15,7 +15,7 @@ function escapeHtml(value) {
 }
 
 async function deleteWatch(env, watchId, chatId) {
-  const tables = ['watch_sources', 'watch_options', 'scan_status', 'watch_listings', 'assessments', 'deal_results', 'deal_results_v2', 'notifications'];
+  const tables = ['watch_sources', 'watch_options', 'scan_status', 'scan_success', 'backup_scan', 'watch_listings', 'assessments', 'deal_results', 'deal_results_v2', 'notifications'];
   const statements = tables.map(table => env.DB.prepare(
     `DELETE FROM ${table} WHERE watch_id IN (SELECT id FROM watches WHERE id = ? AND chat_id = ?)`,
   ).bind(watchId, chatId));
@@ -311,10 +311,14 @@ async function api(request, env, url) {
     if (request.method === "GET" && url.pathname === "/api/dashboard") {
       const [{ results: watches }, { results: deals }, listingCount, notificationCount] = await Promise.all([
         env.DB.prepare(
-          `SELECT w.*, s.source_url, o.options_json, st.scanned_at, st.item_count, st.error AS scan_error
+          `SELECT w.*, s.source_url, o.options_json, st.scanned_at, st.item_count, st.error AS scan_error,
+            ss.checked_at AS last_success, ss.item_count AS last_count, ss.source AS last_source,
+            b.status AS backup_status, b.retry_at, (SELECT tick_at FROM scheduler_health WHERE id=1) AS scheduler_tick
            FROM watches w LEFT JOIN watch_sources s ON s.watch_id = w.id
            LEFT JOIN watch_options o ON o.watch_id=w.id
            LEFT JOIN scan_status st ON st.watch_id = w.id
+           LEFT JOIN scan_success ss ON ss.watch_id=w.id
+           LEFT JOIN backup_scan b ON b.watch_id=w.id
            WHERE w.chat_id = ? ORDER BY w.id DESC`,
         ).bind(chatId).all(),
         env.DB.prepare(
@@ -758,6 +762,108 @@ async function webhook(request, env, ctx) {
   return json({ ok: true });
 }
 
+function retryDelay(failures, retryAfter, now = Date.now()) {
+  const requested = /^\d+$/.test(retryAfter || '') ? Number(retryAfter)*1000 : Date.parse(retryAfter)-now;
+  return Math.max(Math.min(3600000,300000*2**Math.min(4,failures)),Number.isFinite(requested)?requested:0);
+}
+
+async function mobileRows(response) {
+  const rows=new Map();
+  let current=null;
+  const parser=new HTMLRewriter()
+    .on('[data-marker="item"]',{element(el){
+      current={external_id:el.getAttribute('data-item-id'),title:'',category:'Телефоны'};
+      el.onEndTag(()=>{
+        if(current && /^\d+$/.test(current.external_id) && current.url && current.title.trim().length>1 &&
+           Number.isSafeInteger(current.price) && current.price>0 && rows.size<20) rows.set(current.external_id,current);
+        current=null;
+      });
+    }})
+    .on('[data-marker="item"] a[data-marker="item-title"]',{
+      element(el){
+        if(!current||!el.getAttribute('href'))return;
+        try {
+          const url=new URL(el.getAttribute('href'),'https://m.avito.ru');
+          if(!avitoSearchUrl(url.href)||url.username||url.password||url.port)return;
+          url.hostname='m.avito.ru';
+          current.url=url.href;
+        } catch {}
+      },
+      text(chunk){if(current)current.title+=chunk.text;}
+    })
+    .on('[data-marker="item"] [itemprop="price"]',{element(el){if(current)current.price=Number(el.getAttribute('content'));}})
+    .on('[data-marker="item"] img',{element(el){
+      const src=el.getAttribute('src');
+      if(current&&!current.image_url&&avitoImage(src))current.image_url=src;
+    }});
+  await parser.transform(response).body.pipeTo(new WritableStream({write(){}}));
+  return [...rows.values()];
+}
+
+async function backupScan(env) {
+  await env.DB.prepare('INSERT OR REPLACE INTO scheduler_health VALUES (1,CURRENT_TIMESTAMP)').run();
+  const now=Date.now();
+  const watch=await env.DB.prepare(`SELECT w.*,s.source_url,o.options_json,b.failures FROM watches w
+    JOIN watch_sources s ON s.watch_id=w.id LEFT JOIN watch_options o ON o.watch_id=w.id
+    LEFT JOIN backup_scan b ON b.watch_id=w.id LEFT JOIN scan_success ss ON ss.watch_id=w.id
+    WHERE w.enabled=1 AND COALESCE(b.retry_at,0)<=? AND COALESCE(ss.checked_at,'')<datetime('now','-5 minutes')
+    ORDER BY COALESCE(b.attempted_at,0),w.id LIMIT 1`).bind(now).first();
+  if(!watch||!isAllowed(watch.chat_id,env))return;
+  const lock=await env.DB.prepare(`INSERT INTO backup_scan VALUES (?,?,?,0,'running')
+    ON CONFLICT(watch_id) DO UPDATE SET attempted_at=excluded.attempted_at,retry_at=excluded.retry_at,status='running'
+    WHERE backup_scan.retry_at<=?`).bind(watch.id,now,now+300000,now).run();
+  if(!lock.meta.changes)return;
+  let status='network',retryAfter=null;
+  try {
+    const url=new URL(avitoSearchUrl(watch.source_url));
+    if(url.username||url.password||url.port)throw new Error();
+    url.hostname='m.avito.ru';
+    const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(15000),headers:{Accept:'text/html'}});
+    retryAfter=response.headers.get('retry-after');
+    status='http_'+response.status;
+    if(!response.ok){await response.body?.cancel();throw new Error();}
+    status='unreadable';
+    const rows=await mobileRows(response);
+    if(!rows.length)throw new Error();
+    status='storage';
+    const existing=await env.DB.prepare(`SELECT l.external_id,l.price,l.title,json_remove(l.raw_json,'$.image_data') AS payload
+      FROM listings l WHERE l.external_id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(rows.map(r=>r.external_id))).all();
+    const byId=new Map(existing.results.map(r=>[r.external_id,r]));
+    const changed=rows.filter(r=>byId.get(r.external_id)?.price!==r.price||byId.get(r.external_id)?.title!==r.title.trim());
+    const batch=[...changed,...rows.filter(r=>!changed.includes(r))].slice(0,3);
+    for(const row of batch){
+      const old=byId.get(row.external_id);
+      if(old&&!changed.includes(row)){
+        const saved=JSON.parse(old.payload);
+        if(saved.detail_status==='complete')Object.assign(row,saved);
+      }
+      if(!url.pathname.includes('/telefony'))row.category=watch.category||'Другое';
+    }
+    watch.options=watchOptions(JSON.parse(watch.options_json||'{}'));
+    if(!await env.DB.prepare('SELECT 1 FROM watches w JOIN watch_sources s ON w.id=s.watch_id WHERE w.id=? AND w.enabled=1 AND s.source_url=?').bind(watch.id,watch.source_url).first())return;
+    for(const row of batch){
+      if(row.detail_status==='complete')continue;
+      const listing=validateListing(row);
+      await saveListing(env,listing);
+      await env.DB.prepare('INSERT OR IGNORE INTO watch_listings(watch_id,external_id) VALUES (?,?)').bind(watch.id,listing.external_id).run();
+      const analysis=assessListing(listing,watch,await marketSamples(env,listing));
+      analysis.eligible=false;
+      analysis.reasons.push('Резервная проверка получила только данные из выдачи');
+      await env.DB.prepare('INSERT OR REPLACE INTO assessments(watch_id,external_id,payload) VALUES (?,?,?)').bind(watch.id,listing.external_id,JSON.stringify(analysis)).run();
+    }
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR REPLACE INTO scan_success VALUES (?,CURRENT_TIMESTAMP,?,'mobile')").bind(watch.id,batch.length),
+      env.DB.prepare("UPDATE backup_scan SET failures=0,status='ok' WHERE watch_id=? AND attempted_at=?").bind(watch.id,now)
+    ]);
+  } catch {
+    const failures=(watch.failures||0)+1;
+    const delay=retryDelay(['http_429','http_403'].includes(status)?4:failures,retryAfter,now);
+    await env.DB.prepare('UPDATE backup_scan SET failures=?,status=?,retry_at=? WHERE watch_id=? AND attempted_at=?')
+      .bind(failures,status,now+delay,watch.id,now).run();
+  }
+}
+
 async function scanFeed(env) {
   if (!env.LISTINGS_FEED_URL) return;
   const response = await fetch(env.LISTINGS_FEED_URL, { headers: { accept: "application/json" } });
@@ -857,11 +963,16 @@ async function collector(request, env, url) {
     watch.options=watchOptions(JSON.parse(storedOptions?.options_json||'{}'));
     const items = Array.isArray(body.items) ? body.items.slice(0, 3) : [];
     let sent = 0;
-    if (!body.error) sent = await processListings(env, items, watch);
-    await env.DB.prepare(
-      `INSERT OR REPLACE INTO scan_status(watch_id, scanned_at, item_count, error)
-       VALUES (?, CURRENT_TIMESTAMP, ?, ?)`,
-    ).bind(watch.id, url.pathname === "/collector/status" ? Math.min(60, Math.max(0, Number(body.count) || 0)) : items.length, body.error ? String(body.error).slice(0, 300) : null).run();
+    if (body.error) {
+      await env.DB.prepare('INSERT OR REPLACE INTO scan_status(watch_id,scanned_at,item_count,error) VALUES (?,CURRENT_TIMESTAMP,0,?)')
+        .bind(watch.id,String(body.error).slice(0,300)).run();
+    } else if (url.pathname === '/collector/status') {
+      if (!Number.isInteger(body.count)||body.count<1||body.count>60) return json({ok:false},400);
+      await env.DB.batch([
+        env.DB.prepare('INSERT OR REPLACE INTO scan_status(watch_id,scanned_at,item_count,error) VALUES (?,CURRENT_TIMESTAMP,?,NULL)').bind(watch.id,body.count),
+        env.DB.prepare("INSERT OR REPLACE INTO scan_success VALUES (?,CURRENT_TIMESTAMP,?,'github')").bind(watch.id,body.count)
+      ]);
+    } else sent = await processListings(env, items, watch);
     return json({ ok: true, count: items.length, sent });
   }
   return json({ ok: false }, 404);
@@ -882,6 +993,7 @@ export default {
 
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(scanFeed(env));
+    ctx.waitUntil(backupScan(env));
   },
 };
 

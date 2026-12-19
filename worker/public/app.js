@@ -81,7 +81,9 @@ function renderWatches(watches) {
         <span class="chip">ROI от ${watch.min_roi}%</span>
         <span class="chip">${watch.expected_sale_price ? `продажа ${rubles.format(watch.expected_sale_price)} ₽` : "автооценка"}</span>
       </div>
-      ${watch.scanned_at ? `<p class="field-note" style="margin:12px 0 0">${watch.scan_error ? `Проверка не удалась: ${escapeHtml(watch.scan_error)}` : `Проверено: ${escapeHtml(watch.scanned_at)} UTC · ${watch.item_count} товаров`}</p>` : ""}
+      <p class="field-note" style="margin:12px 0 0">${watch.last_success ? `Последнее обновление · ${localTime(watch.last_success)} · ${watch.last_count} шт. ${watch.last_source==='mobile'?'(только выдача)':''}` : 'Успешное обновление пока не зафиксировано'}</p>
+      ${watch.scan_error ? `<p class="field-note">Основной поиск · ${localTime(watch.scanned_at)} · ${escapeHtml(watch.scan_error)}</p>` : ''}
+      ${watch.backup_status ? `<p class="field-note">Резервный поиск · ${backupLabel(watch)}</p>` : ''}
       ${watch.source_url ? `<button class="source-link" type="button" data-source-url="${escapeHtml(watch.source_url)}">Открыть поиск Avito ↗</button>` : ""}
     </article>`).join("");
 }
@@ -182,6 +184,16 @@ function escapeHtml(value) {
   return node.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
+function localTime(value){
+  return new Date(value.replace(' ','T')+'Z').toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+}
+function backupLabel(watch){
+  const state=watch.backup_status;
+  if(state==='ok')return 'выдача получена';
+  if(state==='running'&&watch.retry_at>Date.now())return 'проверяем';
+  const reason=['http_429','http_403'].includes(state)?'Avito ограничил доступ':'нет подтверждённых данных';
+  return reason+(watch.retry_at>Date.now()?' · повтор не ранее '+new Date(watch.retry_at).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'');
+}
 async function load() {
   const version=++loadVersion;
   if (!initData) {
@@ -202,12 +214,14 @@ async function load() {
     $("#alert-count").textContent = data.stats.alerts;
     renderWatches(data.watches);
     renderDeals(data.deals || []);
-    const active = data.watches.filter(w=>w.enabled);
+    const active = data.watches.filter(w=>w.enabled&&w.source_url);
     const failed = active.filter(w=>w.scan_error);
-    const checked = active.map(w=>Date.parse(w.scanned_at ? w.scanned_at.replace(' ','T').replace(/Z$/, '')+'Z' : '')).filter(Number.isFinite);
+    const checked = active.map(w=>w.last_success||(!w.scan_error&&w.scanned_at)).filter(Boolean).map(t=>Date.parse(t.replace(' ','T').replace(/Z$/, '')+'Z')).filter(Number.isFinite);
     const stale = checked.length && Date.now()-Math.min(...checked)>20*60000;
     $('#source-status').textContent = !active.length
       ? 'Создайте или включите радар со ссылкой поиска Avito.'
+      : active.some(w=>w.last_source==='mobile'&&Date.parse(w.last_success.replace(' ','T')+'Z')>Date.now()-1200000)
+        ? 'Получена мобильная выдача. Полный разбор новых карточек ещё не подтверждён. Статус каждого радара — в «Поисках».'
       : failed.length
         ? `Проверка ${failed.length} из ${active.length} радаров не удалась. Сохранённые находки доступны; свежие объявления пока не подтверждены. Подробности — в разделе «Поиски».`
         : stale
