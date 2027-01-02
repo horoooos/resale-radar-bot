@@ -1,7 +1,7 @@
 {
-  "day": "2027-01-01",
-  "checked_at": "2027-01-01T02:57:03.635Z",
+  "day": "2027-01-02",
+  "checked_at": "2027-01-02T00:06:03.040Z",
   "result": "failure",
   "last_success": "2026-12-19T02:27:10.774Z",
-  "run": "https://github.com/horoooos/resale-radar-bot/actions/runs/53078741520"
+  "run": "https://github.com/horoooos/resale-radar-bot/actions/runs/53220267853"
 }
